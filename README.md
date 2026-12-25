@@ -26,6 +26,24 @@
 npx serve .
 ```
 
+## 源码结构
+
+`index.html` 是最终的单文件成品。为了便于在网页端维护，源码按顺序拆在 `src/` 下，由 GitHub Actions 自动拼回根目录的 `index.html`：
+
+- `src/01-head.html`：页面头部、样式与标题区
+- `src/02-scene.html`：SVG 圣诞夜场景与底部按钮
+- `src/03-app.html`：灯串生成、粒子、音乐盒与互动脚本
+
+## 自动构建与部署
+
+推送到 `main` 后，`.github/workflows/pages.yml` 会：
+
+1. 按顺序拼接 `src/01-head.html`、`src/02-scene.html`、`src/03-app.html`，生成 `dist/index.html` 并同步回根目录 `index.html`；
+2. 上传 `dist/` 作为 Pages 产物；
+3. 尝试部署到 GitHub Pages。
+
+如果仓库还未开启 Pages，请到 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**，然后重新运行该工作流。
+
 ## 技术栈
 
-原生 HTML / CSS / JavaScript、SVG、Canvas 2D、Web Audio API，无构建步骤、无第三方运行时依赖。
+原生 HTML / CSS / JavaScript、SVG、Canvas 2D、Web Audio API，无第三方运行时依赖。
