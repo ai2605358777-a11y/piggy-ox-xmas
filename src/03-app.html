@@ -1,0 +1,921 @@
+<script>
+(function(){
+  'use strict';
+
+  /* ============================================================
+     0. 元素与工具
+     ============================================================ */
+  const app = document.getElementById('app');
+  const hero = document.querySelector('.hero');
+  const scene = document.getElementById('scene');
+  const star = document.getElementById('star');
+  const pig = document.getElementById('pig');
+  const ox = document.getElementById('ox');
+  const pigBubble = document.getElementById('pigBubble');
+  const oxBubble = document.getElementById('oxBubble');
+  const hint = document.getElementById('hint');
+  const lightBtn = document.getElementById('lightBtn');
+  const lightBtnText = document.getElementById('lightBtnText');
+  const soundBtn = document.getElementById('soundBtn');
+  const snowBtn = document.getElementById('snowBtn');
+  const skyCanvas = document.getElementById('skyCanvas');
+  const fxCanvas = document.getElementById('fxCanvas');
+  const sky = skyCanvas.getContext('2d');
+  const fx = fxCanvas.getContext('2d');
+  const garlands = document.getElementById('garlands');
+  const svgDefs = scene.querySelector('defs');
+
+  const TAU = Math.PI * 2;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const pick = arr => arr[(Math.random() * arr.length) | 0];
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const HINT_DEFAULT = '轻触小猪、牛牛或星星，一起点亮圣诞夜';
+  let hintTimer = null;
+  function flashHint(msg, ms){
+    ms = ms || 2400;
+    hint.textContent = msg;
+    hint.classList.add('flash');
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => {
+      hint.textContent = HINT_DEFAULT;
+      hint.classList.remove('flash');
+      hintTimer = null;
+    }, ms);
+  }
+
+  /* ============================================================
+     1. 生成灯串、彩灯与光晕渐变
+     ============================================================ */
+  const SWAGS = [
+    'M154 150 Q172 176 195 157 Q219 178 238 149',
+    'M126 251 Q148 279 169 246 Q194 292 219 248 Q242 279 265 252',
+    'M103 350 Q125 378 150 341 Q173 398 196 355 Q220 400 243 344 Q265 378 288 350',
+    'M87 452 Q111 480 140 443 Q166 506 196 457 Q226 506 253 446 Q281 480 304 452',
+    'M73 519 Q101 546 132 510 Q160 562 196 520 Q232 562 263 512 Q291 546 318 520'
+  ];
+  const BULB_COLORS = ['#ffd76a', '#ff7a7a', '#8fe8ff', '#fff1c2', '#ff9fc5'];
+  const HALO_IDS = {};
+  BULB_COLORS.forEach(hex => {
+    const id = 'halo_' + hex.slice(1);
+    HALO_IDS[hex] = id;
+    const g = document.createElementNS(SVG_NS, 'radialGradient');
+    g.setAttribute('id', id);
+    [['0', '.62'], ['.42', '.26'], ['1', '0']].forEach(([off, op]) => {
+      const s = document.createElementNS(SVG_NS, 'stop');
+      s.setAttribute('offset', off); s.setAttribute('stop-color', hex); s.setAttribute('stop-opacity', op);
+      g.appendChild(s);
+    });
+    svgDefs.appendChild(g);
+  });
+
+  const lights = [];
+  SWAGS.forEach((d, si) => {
+    const wire = document.createElementNS(SVG_NS, 'path');
+    wire.setAttribute('d', d);
+    wire.setAttribute('fill', 'none');
+    wire.setAttribute('stroke', '#ffe09a');
+    wire.setAttribute('stroke-opacity', '.42');
+    wire.setAttribute('stroke-width', '1.15');
+    wire.setAttribute('stroke-linecap', 'round');
+    garlands.appendChild(wire);
+
+    const len = wire.getTotalLength();
+    const count = Math.max(4, Math.round(len / 24));
+    for (let i = 0; i < count; i++) {
+      const p = wire.getPointAtLength(len * (i + 0.5) / count);
+      const color = BULB_COLORS[(i + si * 2) % BULB_COLORS.length];
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.setAttribute('class', 'light');
+      g.setAttribute('data-y', p.y.toFixed(1));
+      g.setAttribute('transform', 'translate(' + p.x.toFixed(2) + ' ' + p.y.toFixed(2) + ')');
+      g.style.setProperty('--c', color);
+      g.style.setProperty('--dur', (2.3 + ((i * 7 + si * 3) % 9) * 0.17).toFixed(2) + 's');
+      g.style.setProperty('--delay', (-((i * 13 + si * 5) % 17) / 10).toFixed(2) + 's');
+
+      const halo = document.createElementNS(SVG_NS, 'circle');
+      halo.setAttribute('class', 'halo');
+      halo.setAttribute('r', '10.5');
+      halo.setAttribute('fill', 'url(#' + HALO_IDS[color] + ')');
+
+      const bulb = document.createElementNS(SVG_NS, 'circle');
+      bulb.setAttribute('class', 'bulb');
+      bulb.setAttribute('r', '3.3');
+      bulb.setAttribute('fill', color);
+
+      const glint = document.createElementNS(SVG_NS, 'circle');
+      glint.setAttribute('class', 'glint');
+      glint.setAttribute('cx', '-1');
+      glint.setAttribute('cy', '-1.1');
+      glint.setAttribute('r', '1');
+      glint.setAttribute('fill', '#fff');
+
+      g.append(halo, bulb, glint);
+      garlands.appendChild(g);
+      lights.push(g);
+    }
+  });
+  // 点亮顺序：从树底一路亮到树顶
+  const orderedLights = lights.slice().sort((a, b) => Number(b.dataset.y) - Number(a.dataset.y));
+
+  /* ============================================================
+     2. 画布尺寸、星空、雪花与粒子系统
+     ============================================================ */
+  let W = 0, H = 0, DPR = 1;
+  let stars = [];
+  let flakes = [];
+  let parts = [];
+  let rockets = [];
+  let snowHeavy = false;
+  let shoot = null;
+  let nextShoot = performance.now() + 2400;
+
+  function layoutScene(){
+    const ar = app.getBoundingClientRect();
+    const hr = hero.getBoundingClientRect();
+    const top = Math.max(0, Math.round(hr.bottom - ar.top + 4));
+    app.style.setProperty('--scene-top', top + 'px');
+  }
+
+  function resizeCanvases(){
+    layoutScene();
+    const r = app.getBoundingClientRect();
+    const nw = Math.max(1, Math.round(r.width));
+    const nh = Math.max(1, Math.round(r.height));
+    W = nw; H = nh;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    [[skyCanvas, sky], [fxCanvas, fx]].forEach(([cv, ctx]) => {
+      cv.width = Math.round(W * DPR);
+      cv.height = Math.round(H * DPR);
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    });
+    buildStars();
+    syncFlakes();
+  }
+
+  function buildStars(){
+    stars = [];
+    const n = reduceMotion ? 34 : clamp(Math.round(W * H / 5000), 46, 92);
+    for (let i = 0; i < n; i++) {
+      const big = i < 7;
+      stars.push({
+        x: rand(4, W - 4),
+        y: rand(H * 0.02, H * 0.6),
+        r: big ? rand(1.3, 2.1) : rand(0.45, 1.2),
+        ph: rand(0, TAU),
+        sp: rand(0.5, 1.7),
+        big: big,
+        c: Math.random() < 0.22 ? '#ffe8bd' : (Math.random() < 0.5 ? '#d9efff' : '#ffffff')
+      });
+    }
+  }
+
+  function makeFlake(anywhere){
+    return {
+      x: rand(-10, W + 10),
+      y: anywhere === false ? -12 : rand(0, H),
+      r: rand(0.7, 2.5),
+      s: rand(17, 48),
+      drift: rand(-11, 11),
+      phase: rand(0, TAU),
+      sway: rand(0.55, 1.5),
+      a: rand(0.34, 0.88),
+      big: Math.random() < 0.075
+    };
+  }
+  function syncFlakes(){
+    const target = reduceMotion ? 32 : (snowHeavy ? 215 : clamp(Math.round(W / 3.8), 62, 118));
+    while (flakes.length < target) flakes.push(makeFlake(true));
+    if (flakes.length > target) flakes.length = target;
+  }
+
+  function drawSky(t, dt){
+    sky.clearRect(0, 0, W, H);
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
+      const a = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * s.sp + s.ph));
+      sky.globalAlpha = a;
+      sky.fillStyle = s.c;
+      sky.beginPath();
+      sky.arc(s.x, s.y, s.r, 0, TAU);
+      sky.fill();
+      if (s.big) {
+        sky.globalAlpha = a * 0.55;
+        sky.fillRect(s.x - s.r * 3.2, s.y - 0.45, s.r * 6.4, 0.9);
+        sky.fillRect(s.x - 0.45, s.y - s.r * 3.2, 0.9, s.r * 6.4);
+      }
+    }
+    sky.globalAlpha = 1;
+
+    const now = performance.now();
+    if (!shoot && !reduceMotion && now > nextShoot) {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      shoot = {
+        x: dir === 1 ? rand(-10, W * 0.3) : rand(W * 0.7, W + 10),
+        y: rand(H * 0.05, H * 0.2),
+        vx: dir * rand(150, 205),
+        vy: rand(58, 92),
+        t: 0, life: 1.05
+      };
+    }
+    if (shoot) {
+      shoot.t += dt;
+      const k = shoot.t / shoot.life;
+      if (k >= 1) {
+        shoot = null;
+        nextShoot = performance.now() + rand(6500, 12500);
+      } else {
+        const x = shoot.x + shoot.vx * shoot.t;
+        const y = shoot.y + shoot.vy * shoot.t;
+        const tx = x - shoot.vx * 0.17;
+        const ty = y - shoot.vy * 0.17;
+        const grad = sky.createLinearGradient(x, y, tx, ty);
+        grad.addColorStop(0, 'rgba(255,248,224,.95)');
+        grad.addColorStop(1, 'rgba(255,248,224,0)');
+        sky.globalAlpha = Math.sin(Math.PI * k);
+        sky.strokeStyle = grad;
+        sky.lineWidth = 2;
+        sky.lineCap = 'round';
+        sky.beginPath(); sky.moveTo(x, y); sky.lineTo(tx, ty); sky.stroke();
+        sky.fillStyle = '#fffbea';
+        sky.beginPath(); sky.arc(x, y, 1.8, 0, TAU); sky.fill();
+        sky.globalAlpha = 1;
+      }
+    }
+  }
+
+  /* ---------- 粒子绘制工具 ---------- */
+  function drawHeart(ctx, size){
+    const s = size / 14;
+    ctx.beginPath();
+    ctx.moveTo(0, 6.2 * s);
+    ctx.bezierCurveTo(-13 * s, -3 * s, -9.5 * s, -13.8 * s, 0, -6.4 * s);
+    ctx.bezierCurveTo(9.5 * s, -13.8 * s, 13 * s, -3 * s, 0, 6.2 * s);
+    ctx.closePath();
+    ctx.fill();
+  }
+  function drawStarPath(ctx, outer, inner){
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outer : inner;
+      const a = -Math.PI / 2 + i * Math.PI / 5;
+      const x = Math.cos(a) * r, y = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  function burstTap(x, y){
+    const palette = ['#ff7d9c', '#ffd86b', '#8fe8ff', '#fff1c9', '#ff9ec4'];
+    const heartN = reduceMotion ? 2 : 4;
+    const starN = reduceMotion ? 2 : 5;
+    for (let i = 0; i < heartN; i++) {
+      const a = rand(-Math.PI * 0.88, -Math.PI * 0.12);
+      const sp = rand(42, 92);
+      const lf = rand(1.15, 1.65);
+      parts.push({
+        type: 'heart', x: x + rand(-8, 8), y: y + rand(-4, 4),
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 22, g: 58, drag: 0.975,
+        life: lf, maxLife: lf, size: rand(11, 18), color: pick(['#ff7d9c', '#ff9ec4', '#ffb7c5', '#ff8aa5']),
+        rot: rand(-0.28, 0.28), vr: rand(-0.55, 0.55)
+      });
+    }
+    for (let i = 0; i < starN; i++) {
+      const a = rand(0, TAU);
+      const sp = rand(55, 125);
+      const lf = rand(0.7, 1.05);
+      parts.push({
+        type: 'star', x: x, y: y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 16, g: 36, drag: 0.955,
+        life: lf, maxLife: lf, size: rand(6, 11.5), color: pick(['#ffe08a', '#fff3c4', '#8fe8ff', '#ffffff']),
+        rot: rand(0, TAU), vr: rand(-5.5, 5.5)
+      });
+    }
+    parts.push({ type: 'ring', x: x, y: y, life: 0.55, maxLife: 0.55, size: 28, color: pick(palette) });
+  }
+
+  function emitHearts(x, y, n){
+    n = reduceMotion ? Math.ceil(n * 0.5) : n;
+    for (let i = 0; i < n; i++) {
+      const lf = rand(1.2, 1.8);
+      parts.push({
+        type: 'heart',
+        x: x + rand(-26, 26), y: y + rand(-10, 14),
+        vx: rand(-26, 26), vy: rand(-86, -46), g: 34, drag: 0.985,
+        life: lf, maxLife: lf, size: rand(12, 21),
+        color: pick(['#ff7d9c', '#ff9ec4', '#ffc0cd', '#ff6f92', '#ffe08a']),
+        rot: rand(-0.3, 0.3), vr: rand(-0.9, 0.9)
+      });
+    }
+    parts.push({ type: 'ring', x: x, y: y, life: 0.5, maxLife: 0.5, size: 36, color: '#ffc3d2' });
+  }
+
+  function emitStars(x, y, n){
+    n = reduceMotion ? Math.ceil(n * 0.5) : n;
+    for (let i = 0; i < n; i++) {
+      const lf = rand(0.85, 1.35);
+      parts.push({
+        type: 'star', x: x + rand(-24, 24), y: y + rand(-8, 14),
+        vx: rand(-48, 48), vy: rand(-96, -48), g: 40, drag: 0.975,
+        life: lf, maxLife: lf, size: rand(8, 15),
+        color: pick(['#ffd86b', '#fff0b8', '#ff9ec4', '#8fe8ff']),
+        rot: rand(0, TAU), vr: rand(-4, 4)
+      });
+    }
+    parts.push({ type: 'ring', x: x, y: y, life: 0.5, maxLife: 0.5, size: 34, color: '#ffe08a' });
+  }
+
+  function throwConfetti(n){
+    if (reduceMotion) return;
+    const cols = ['#ffd86b', '#ff7b86', '#5fe0bb', '#8fe8ff', '#fff1d6', '#ffb0c6'];
+    for (let i = 0; i < n; i++) {
+      const lf = rand(3.4, 5.4);
+      parts.push({
+        type: 'confetti', x: rand(W * 0.06, W * 0.94), y: rand(-H * 0.28, -10),
+        vx: rand(-24, 24), vy: rand(58, 128), g: 28, drag: 0.992,
+        life: lf, maxLife: lf, size: rand(4, 7.2), color: pick(cols),
+        rot: rand(0, TAU), vr: rand(-7, 7), sway: rand(1.2, 2.5), phase: rand(0, TAU)
+      });
+    }
+  }
+
+  function explodeFirework(x, y, mainColor, palette){
+    const n = reduceMotion ? 20 : 42;
+    const cols = palette || [mainColor, '#fff0b8', '#ffffff', mainColor];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU + rand(-0.09, 0.09);
+      const sp = rand(52, 132) * (i % 2 === 0 ? 1 : 0.78) * (reduceMotion ? 0.62 : 1);
+      const lf = rand(1.05, 1.8);
+      parts.push({
+        type: 'dot', x: x, y: y, px: x, py: y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, g: 52, drag: 0.972,
+        life: lf, maxLife: lf, size: rand(1.6, 2.9), color: pick(cols), glow: true
+      });
+    }
+    const inner = reduceMotion ? 4 : 7;
+    for (let i = 0; i < inner; i++) {
+      const a = (i / inner) * TAU + rand(-0.2, 0.2), sp = rand(36, 76), lf = rand(0.75, 1.15);
+      parts.push({
+        type: 'star', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, g: 34, drag: 0.965,
+        life: lf, maxLife: lf, size: rand(5, 8.5), color: pick(['#fff4cc', mainColor, '#ffe2a0']),
+        rot: rand(0, TAU), vr: rand(-5, 5)
+      });
+    }
+    parts.push({ type: 'ring', x: x, y: y, life: 0.6, maxLife: 0.6, size: 48, color: mainColor });
+  }
+
+  function launchRocket(sx, sy, tx, ty, color, palette, delay, dur){
+    setTimeout(() => {
+      rockets.push({ sx, sy, tx, ty, t: 0, dur: dur || rand(0.62, 0.8), color, palette, arc: rand(-26, 26) });
+    }, delay || 0);
+  }
+
+  function drawFx(t, dt){
+    fx.clearRect(0, 0, W, H);
+
+    /* 雪花 */
+    const wind = snowHeavy ? 24 : 4;
+    for (let i = 0; i < flakes.length; i++) {
+      const f = flakes[i];
+      const sp = f.s * (snowHeavy ? 1.45 : 1);
+      f.y += sp * dt;
+      f.x += (Math.sin(t * f.sway + f.phase) * f.drift + wind * (f.big ? 1.25 : 0.65)) * dt;
+      if (f.y > H + 10) { f.y = -10; f.x = rand(-10, W + 10); }
+      if (f.x < -14) f.x = W + 10; else if (f.x > W + 14) f.x = -10;
+      fx.globalAlpha = f.a * (f.big ? 0.86 : 0.72);
+      fx.fillStyle = f.big ? '#ffffff' : '#e9f6ff';
+      fx.beginPath();
+      fx.arc(f.x, f.y, f.r, 0, TAU);
+      fx.fill();
+    }
+    fx.globalAlpha = 1;
+
+    /* 升空的烟花弹 */
+    for (let i = rockets.length - 1; i >= 0; i--) {
+      const r = rockets[i];
+      r.t += dt;
+      const k = Math.min(1, r.t / r.dur);
+      const e = 1 - Math.pow(1 - k, 2.1);
+      const x = r.sx + (r.tx - r.sx) * e + Math.sin(k * Math.PI) * r.arc;
+      const y = r.sy + (r.ty - r.sy) * e;
+      if (Math.random() < 0.9) {
+        const lf = rand(0.25, 0.5);
+        parts.push({
+          type: 'dot', x: x + rand(-1.6, 1.6), y: y + rand(2, 8), px: x + rand(-1.6, 1.6), py: y + rand(2, 8),
+          vx: rand(-11, 11), vy: rand(14, 42), g: 12, drag: 0.97,
+          life: lf, maxLife: lf, size: rand(1.1, 2.2), color: pick(['#ffe7a8', '#fff4cc', r.color]), glow: true
+        });
+      }
+      fx.save();
+      fx.globalCompositeOperation = 'lighter';
+      const g = fx.createRadialGradient(x, y, 0, x, y, 12);
+      g.addColorStop(0, 'rgba(255,250,228,.98)');
+      g.addColorStop(0.32, r.color);
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      fx.fillStyle = g;
+      fx.beginPath(); fx.arc(x, y, 12, 0, TAU); fx.fill();
+      fx.restore();
+      if (k >= 1) {
+        explodeFirework(r.tx, r.ty, r.color, r.palette);
+        rockets.splice(i, 1);
+      }
+    }
+
+    /* 粒子 */
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.life -= dt;
+      if (p.life <= 0) { parts.splice(i, 1); continue; }
+      const k = p.life / p.maxLife;
+
+      if (p.type === 'ring') {
+        const grow = 1 - k;
+        const rad = p.size * (0.28 + grow * 0.95);
+        fx.save();
+        fx.globalAlpha = k * 0.75;
+        fx.strokeStyle = p.color;
+        fx.lineWidth = 1 + k * 1.8;
+        fx.beginPath(); fx.arc(p.x, p.y, rad, 0, TAU); fx.stroke();
+        fx.restore();
+        continue;
+      }
+
+      p.px = p.x; p.py = p.y;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.g) p.vy += p.g * dt;
+      const dr = Math.pow(p.drag || 0.992, dt * 60);
+      p.vx *= dr; p.vy *= dr;
+      if (p.sway) p.x += Math.sin(p.life * p.sway + p.phase) * 22 * dt;
+      if (p.rot !== undefined) p.rot += (p.vr || 0) * dt;
+
+      if (p.type === 'heart') {
+        fx.save();
+        fx.globalAlpha = Math.min(1, k * 2.4);
+        fx.translate(p.x, p.y);
+        fx.rotate(p.rot || 0);
+        fx.fillStyle = p.color;
+        drawHeart(fx, p.size);
+        fx.restore();
+      } else if (p.type === 'star') {
+        fx.save();
+        fx.globalCompositeOperation = 'lighter';
+        fx.globalAlpha = Math.min(1, k * 2.2);
+        fx.translate(p.x, p.y);
+        fx.rotate(p.rot || 0);
+        fx.fillStyle = p.color;
+        drawStarPath(fx, p.size, p.size * 0.44);
+        fx.fill();
+        fx.restore();
+      } else if (p.type === 'confetti') {
+        fx.save();
+        fx.globalAlpha = Math.min(1, k * 3);
+        fx.translate(p.x, p.y);
+        fx.rotate(p.rot || 0);
+        fx.fillStyle = p.color;
+        const sq = 0.35 + 0.65 * Math.abs(Math.sin(p.life * 5.4 + (p.phase || 0)));
+        fx.fillRect(-p.size * 0.5, -p.size * 0.32 * sq, p.size, p.size * 0.64 * sq);
+        fx.restore();
+      } else { /* dot：烟花轨迹 */
+        const alpha = Math.min(1, k * 2.3);
+        fx.save();
+        fx.globalCompositeOperation = 'lighter';
+        fx.globalAlpha = alpha;
+        fx.strokeStyle = p.color;
+        fx.lineWidth = Math.max(0.9, p.size * 0.8);
+        fx.lineCap = 'round';
+        const tx = p.px !== undefined ? p.px - (p.x - p.px) * 1.8 : p.x;
+        const ty = p.py !== undefined ? p.py - (p.y - p.py) * 1.8 : p.y;
+        fx.beginPath(); fx.moveTo(tx, ty); fx.lineTo(p.x, p.y); fx.stroke();
+        fx.fillStyle = p.color;
+        fx.beginPath(); fx.arc(p.x, p.y, p.size * 0.72, 0, TAU); fx.fill();
+        fx.restore();
+      }
+    }
+  }
+
+  /* ---------- 主动画循环 ---------- */
+  let lastT = performance.now();
+  let clock = 0;
+  function frame(now){
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+    lastT = now;
+    clock += dt;
+    drawSky(clock, dt);
+    drawFx(clock, dt);
+    requestAnimationFrame(frame);
+  }
+
+  /* ============================================================
+     3. 音乐盒与音效（Web Audio，首次交互后启用）
+     ============================================================ */
+  let audioCtx = null;
+  let musicOn = false;
+  let musicMaster = null;
+  let musicTimer = null;
+  let musicStart = 0;
+  let noiseBuf = null;
+  const STEP_DUR = 60 / 112 / 2; // 八分音符
+  const MELODY = [
+    64,64,64,0, 64,64,64,0,
+    64,67,60,0, 62,64,0,0,
+    65,65,65,65, 65,64,64,0,
+    64,62,62,64, 62,0,67,0,
+    64,64,64,0, 64,64,64,0,
+    64,67,60,0, 62,64,0,0,
+    65,65,65,65, 65,64,64,0,
+    67,67,65,62, 60,0,0,0
+  ];
+  const LOOP_STEPS = 64;
+  const LOOP_DUR = LOOP_STEPS * STEP_DUR;
+
+  function ensureAudio(){
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try { audioCtx = new AC(); } catch (e) { return null; }
+    }
+    if (audioCtx.state === 'suspended') {
+      try { audioCtx.resume(); } catch (e) {}
+    }
+    return audioCtx;
+  }
+  const midiFreq = m => 440 * Math.pow(2, (m - 69) / 12);
+
+  function tone(ctx, dest, freq, start, dur, vol, type){
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), start + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(g); g.connect(dest);
+    osc.start(start); osc.stop(start + dur + 0.06);
+  }
+  function bellNote(ctx, dest, midi, start, vol){
+    const f = midiFreq(midi);
+    tone(ctx, dest, f, start, 0.62, vol, 'sine');
+    tone(ctx, dest, f * 2.004, start, 0.3, vol * 0.24, 'sine');
+    tone(ctx, dest, f * 3.01, start, 0.16, vol * 0.08, 'triangle');
+  }
+  function sleighNoise(ctx, dest, time, vol){
+    if (!noiseBuf) {
+      noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.2), ctx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 5200;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(vol, time);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + 0.085);
+    src.connect(hp); hp.connect(g); g.connect(dest);
+    src.start(time); src.stop(time + 0.11);
+  }
+
+  function scheduleMusicLoop(t0){
+    const ctx = audioCtx, dest = musicMaster;
+    if (!ctx || !dest) return;
+    const roots = [48, 48, 53, 55, 48, 48, 53, 55];
+    for (let b = 0; b < 8; b++) {
+      const root = roots[b];
+      const bt = t0 + b * 8 * STEP_DUR;
+      [0, 4, 7].forEach(iv => tone(ctx, dest, midiFreq(root + 12 + iv), bt, 1.7, 0.03, 'sine'));
+      if (b === 7) [0, 4, 7].forEach(iv => tone(ctx, dest, midiFreq(60 + iv), bt + 4 * STEP_DUR, 1.7, 0.03, 'sine'));
+      tone(ctx, dest, midiFreq(root), bt, 0.85, 0.06, 'triangle');
+      tone(ctx, dest, midiFreq(root), bt + 4 * STEP_DUR, 0.75, 0.045, 'triangle');
+      for (let s = 0; s < 8; s++) {
+        const idx = b * 8 + s;
+        const nt = t0 + idx * STEP_DUR;
+        const midi = MELODY[idx];
+        if (midi) bellNote(ctx, dest, midi + 12, nt, idx % 8 === 0 ? 0.092 : 0.074);
+        if (s % 2 === 0) sleighNoise(ctx, dest, nt, (s === 0 || s === 4) ? 0.02 : 0.011);
+      }
+    }
+  }
+
+  function startMusic(){
+    const ctx = ensureAudio();
+    if (!ctx) return false;
+    musicMaster = ctx.createGain();
+    const now = ctx.currentTime;
+    musicMaster.gain.setValueAtTime(0.0001, now);
+    musicMaster.gain.exponentialRampToValueAtTime(0.66, now + 0.6);
+    musicMaster.connect(ctx.destination);
+    musicStart = now + 0.08;
+    scheduleMusicLoop(musicStart);
+    clearInterval(musicTimer);
+    musicTimer = setInterval(() => {
+      if (!audioCtx || !musicMaster) return;
+      while (musicStart + LOOP_DUR < audioCtx.currentTime + 1.0) {
+        musicStart += LOOP_DUR;
+        scheduleMusicLoop(musicStart);
+      }
+    }, 400);
+    musicOn = true;
+    return true;
+  }
+
+  function stopMusic(){
+    musicOn = false;
+    clearInterval(musicTimer); musicTimer = null;
+    const g = musicMaster; musicMaster = null;
+    if (g && audioCtx) {
+      const t = audioCtx.currentTime;
+      try {
+        g.gain.cancelScheduledValues(t);
+        g.gain.setValueAtTime(Math.max(0.0002, g.gain.value), t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      } catch (e) {}
+      setTimeout(() => { try { g.disconnect(); } catch (e) {} }, 420);
+    }
+  }
+
+  function playChime(notes, vol, gap){
+    const ctx = ensureAudio(); if (!ctx) return;
+    const t = ctx.currentTime + 0.02;
+    notes.forEach((m, i) => bellNote(ctx, ctx.destination, m, t + i * (gap || 0.085), vol || 0.085));
+  }
+  function playStarChord(){
+    playChime([72, 76, 79, 84, 88], 0.095, 0.075);
+  }
+  function playLightTick(i){
+    const scale = [72, 74, 76, 79, 81, 84, 86, 88];
+    const ctx = ensureAudio(); if (!ctx) return;
+    bellNote(ctx, ctx.destination, scale[i % scale.length], ctx.currentTime + 0.01, 0.032);
+  }
+  function playOink(){
+    const ctx = ensureAudio(); if (!ctx) return;
+    const t = ctx.currentTime + 0.01;
+    const dest = ctx.createGain(); dest.gain.value = 0.55; dest.connect(ctx.destination);
+    const grunt = (start, f0, f1, f2, dur, vol) => {
+      const osc = ctx.createOscillator(), g = ctx.createGain(), flt = ctx.createBiquadFilter();
+      osc.type = 'sawtooth';
+      flt.type = 'lowpass'; flt.frequency.value = 1050; flt.Q.value = 3.2;
+      osc.frequency.setValueAtTime(f0, start);
+      osc.frequency.exponentialRampToValueAtTime(f1, start + dur * 0.32);
+      osc.frequency.exponentialRampToValueAtTime(f2, start + dur);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(vol, start + 0.022);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(flt); flt.connect(g); g.connect(dest);
+      osc.start(start); osc.stop(start + dur + 0.03);
+    };
+    grunt(t, 250, 390, 230, 0.17, 0.16);
+    grunt(t + 0.16, 290, 430, 260, 0.15, 0.14);
+  }
+  function playMoo(){
+    const ctx = ensureAudio(); if (!ctx) return;
+    const t = ctx.currentTime + 0.01;
+    const osc = ctx.createOscillator(), g = ctx.createGain(), flt = ctx.createBiquadFilter();
+    osc.type = 'sawtooth';
+    flt.type = 'lowpass'; flt.frequency.value = 520; flt.Q.value = 2.2;
+    osc.frequency.setValueAtTime(118, t);
+    osc.frequency.linearRampToValueAtTime(126, t + 0.12);
+    osc.frequency.exponentialRampToValueAtTime(86, t + 0.52);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.11, t + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+    osc.connect(flt); flt.connect(g); g.connect(ctx.destination);
+    osc.start(t); osc.stop(t + 0.64);
+  }
+
+  /* ============================================================
+     4. 角色与点灯互动
+     ============================================================ */
+  let busy = false;
+  const showTimers = [];
+  let bubbleTimerPig = null, bubbleTimerOx = null;
+
+  function showBubble(b, ms){
+    b.classList.remove('show');
+    void b.getBoundingClientRect();
+    b.classList.add('show');
+    const old = b === pigBubble ? bubbleTimerPig : bubbleTimerOx;
+    clearTimeout(old);
+    const t = setTimeout(() => b.classList.remove('show'), ms || 2300);
+    if (b === pigBubble) bubbleTimerPig = t; else bubbleTimerOx = t;
+  }
+
+  function animateChar(node, cls){
+    node.classList.remove('poke', 'cheer');
+    void node.getBoundingClientRect();
+    node.classList.add(cls);
+  }
+  [pig, ox].forEach(n => {
+    n.addEventListener('animationend', e => {
+      if (e.target === n && (e.animationName === 'charCheer' || e.animationName === 'charPoke')) {
+        n.classList.remove('poke', 'cheer');
+      }
+    });
+  });
+
+  function centerOf(node, relY){
+    const ar = app.getBoundingClientRect();
+    const r = node.getBoundingClientRect();
+    return {
+      x: r.left - ar.left + r.width * 0.5,
+      y: r.top - ar.top + r.height * (relY === undefined ? 0.4 : relY)
+    };
+  }
+
+  function onPigTap(e){
+    if (e) { e.stopPropagation(); }
+    animateChar(pig, 'poke');
+    showBubble(pigBubble, 2200);
+    const c = centerOf(pig, 0.35);
+    emitHearts(c.x + 6, c.y - 12, 6);
+    playOink();
+    flashHint(pick([
+      '小猪哼唧着送来一颗爱心 🐷💗',
+      '小猪扶了扶圣诞帽，给你比了个心 🐷❤️',
+      '哼唧哼唧～小猪祝你今晚暖暖的 🐷✨'
+    ]), 2300);
+  }
+
+  function onOxTap(e){
+    if (e) { e.stopPropagation(); }
+    animateChar(ox, 'poke');
+    showBubble(oxBubble, 2200);
+    const c = centerOf(ox, 0.35);
+    emitStars(c.x, c.y - 10, 6);
+    emitHearts(c.x, c.y + 8, 3);
+    playMoo();
+    flashHint(pick([
+      '牛牛抱紧礼物，哞哞祝你圣诞快乐 🐮🎁',
+      '牛牛跟你碰了碰牛角，送你一颗小星星 🐮⭐',
+      '哞～牛牛说：礼物是给你的，抱抱也是 🐮💛'
+    ]), 2300);
+  }
+
+  function launchShowPyro(){
+    const ar = app.getBoundingClientRect();
+    const sr = star.getBoundingClientRect();
+    const sx = sr.left - ar.left + sr.width * 0.5;
+    const sy = sr.top - ar.top + sr.height * 0.5;
+    const cx = v => clamp(v, W * 0.13, W * 0.87);
+    const cy = v => clamp(v, H * 0.1, H * 0.55);
+    let shots = [
+      { dx: -W * 0.29, dy: H * 0.065, color: '#ffd76a', pal: ['#ffd76a', '#fff2c0', '#ffb347', '#ffffff'], delay: 60 },
+      { dx: W * 0.28, dy: H * 0.095, color: '#ff7b86', pal: ['#ff7b86', '#ffb3c1', '#ffe2a8', '#ffffff'], delay: 230 },
+      { dx: 0, dy: -H * 0.07, color: '#7fe6ff', pal: ['#7fe6ff', '#d9f8ff', '#fff3c4', '#ffffff'], delay: 420 },
+      { dx: -W * 0.35, dy: H * 0.245, color: '#65e0b5', pal: ['#65e0b5', '#d6ffe9', '#ffd76a', '#ffffff'], delay: 620 },
+      { dx: W * 0.35, dy: H * 0.225, color: '#ff9ec4', pal: ['#ff9ec4', '#ffe0ec', '#8fe8ff', '#ffffff'], delay: 810 },
+      { dx: W * 0.12, dy: -H * 0.022, color: '#ffd76a', pal: ['#ffd76a', '#ff8b8b', '#8fe8ff', '#ffffff'], delay: 1020 }
+    ];
+    if (reduceMotion) shots = shots.slice(0, 2);
+    shots.forEach(s => {
+      launchRocket(cx(sx + s.dx), H * 0.82, cx(sx + s.dx), cy(sy + s.dy), s.color, s.pal, s.delay, reduceMotion ? 0.3 : rand(0.62, 0.82));
+    });
+    if (!reduceMotion) throwConfetti(66);
+  }
+
+  function startLightShow(){
+    if (busy) return;
+    busy = true;
+    showTimers.forEach(clearTimeout);
+    showTimers.length = 0;
+
+    lightBtn.disabled = true;
+    lightBtn.classList.remove('done');
+    lightBtn.classList.add('is-busy');
+    lightBtnText.textContent = '正在点亮…';
+    ensureAudio();
+
+    scene.classList.remove('lighting');
+    void scene.getBoundingClientRect();
+    star.classList.remove('ignite');
+    orderedLights.forEach(l => l.classList.remove('lit'));
+    scene.classList.add('lighting');
+
+    const n = orderedLights.length;
+    for (let i = 0; i < n; i++) {
+      const delay = 70 + (i / Math.max(1, n - 1)) * 680;
+      showTimers.push(setTimeout(() => {
+        orderedLights[i].classList.add('lit');
+        if (i % 5 === 0 || i === n - 1) playLightTick(i);
+      }, delay));
+    }
+
+    // 树顶星点亮：彩带、烟花、角色欢呼
+    showTimers.push(setTimeout(() => {
+      star.classList.add('ignite');
+      playStarChord();
+      animateChar(pig, 'cheer');
+      animateChar(ox, 'cheer');
+      showBubble(pigBubble, 2400);
+      showBubble(oxBubble, 2500);
+      launchShowPyro();
+      lightBtnText.textContent = '正在许愿…';
+      flashHint('圣诞快乐！愿望正在发光 ✨', 2500);
+      if (navigator.vibrate) {
+        try { navigator.vibrate([16, 38, 26]); } catch (e) {}
+      }
+    }, 860));
+
+    showTimers.push(setTimeout(() => {
+      scene.classList.remove('lighting');
+      star.classList.remove('ignite');
+      orderedLights.forEach(l => l.classList.remove('lit'));
+      lightBtn.disabled = false;
+      lightBtnText.textContent = '再点亮一次';
+      lightBtn.classList.remove('is-busy');
+      lightBtn.classList.add('done');
+      busy = false;
+      flashHint('灯全亮啦，再点一次还能重新许愿 💫', 2500);
+    }, 2260));
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  function bindButtonLike(node, handler){
+    node.addEventListener('click', handler);
+    node.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        handler(e);
+      }
+    });
+  }
+  bindButtonLike(pig, onPigTap);
+  bindButtonLike(ox, onOxTap);
+  bindButtonLike(star, e => {
+    if (e) e.stopPropagation();
+    startLightShow();
+  });
+  const tree = document.getElementById('tree');
+  tree.addEventListener('click', e => {
+    e.stopPropagation();
+    startLightShow();
+  });
+  lightBtn.addEventListener('click', startLightShow);
+
+  soundBtn.addEventListener('click', () => {
+    if (!musicOn) {
+      if (!startMusic()) {
+        flashHint('这台设备暂时放不出声音 😢', 2200);
+        return;
+      }
+      flashHint('音乐盒已开启，叮叮当～ 🎵', 2300);
+    } else {
+      stopMusic();
+      flashHint('音乐盒先休息一下，安静看雪也很美 🌙', 2300);
+    }
+    soundBtn.setAttribute('aria-pressed', String(musicOn));
+    soundBtn.classList.toggle('is-on', musicOn);
+    soundBtn.setAttribute('aria-label', musicOn ? '关闭音乐盒' : '播放音乐盒');
+  });
+
+  snowBtn.addEventListener('click', () => {
+    snowHeavy = !snowHeavy;
+    syncFlakes();
+    snowBtn.setAttribute('aria-pressed', String(snowHeavy));
+    snowBtn.setAttribute('aria-label', snowHeavy ? '恢复小雪' : '下大雪');
+    flashHint(snowHeavy ? '大雪来啦，接住每一片雪花 ❄️❄️' : '雪小一点，安静看灯 ✨', 2300);
+    playChime(snowHeavy ? [79, 86] : [84, 79], 0.045, 0.08);
+  });
+
+  // 轻触空白处：爱心和小星星
+  app.addEventListener('pointerdown', e => {
+    if (audioCtx && audioCtx.state === 'suspended') {
+      try { audioCtx.resume(); } catch (err) {}
+    }
+    const t = e.target;
+    if (t && t.closest && t.closest('button, [data-tap]')) return;
+    const r = app.getBoundingClientRect();
+    burstTap(e.clientX - r.left, e.clientY - r.top);
+  }, { passive: true });
+
+  // 防止移动端双击缩放 & 长按菜单
+  app.addEventListener('contextmenu', e => e.preventDefault());
+
+  /* ============================================================
+     5. 启动
+     ============================================================ */
+  let resizeRaf = 0;
+  function scheduleResize(){
+    cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(resizeCanvases);
+  }
+  window.addEventListener('resize', scheduleResize, { passive: true });
+  window.addEventListener('orientationchange', () => setTimeout(resizeCanvases, 180), { passive: true });
+  if (window.ResizeObserver) {
+    new ResizeObserver(scheduleResize).observe(app);
+  }
+
+  resizeCanvases();
+  requestAnimationFrame(frame);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleResize);
+
+  // 首访小提示：稍等片刻告诉用户按钮在哪
+  setTimeout(() => {
+    if (!busy && hintTimer === null) flashHint('点一下「点亮圣诞树」，看看会发生什么 ✨', 2600);
+  }, 2600);
+})();
+</script>
+</body>
+</html>
